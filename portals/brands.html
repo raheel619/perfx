@@ -1,0 +1,44 @@
+<!doctype html>
+<html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PerfX Brand Manager</title><link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&display=swap" rel="stylesheet"><script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+:root{--bg:#07070a;--card:#121220;--line:#2a2a40;--a:#7c3aed;--b:#a855f7;--t:#f8f8ff}*{box-sizing:border-box;font-family:'Plus Jakarta Sans',sans-serif}
+body{margin:0;background:var(--bg);color:var(--t)}.app{display:grid;grid-template-columns:250px 1fr;min-height:100vh}.side{border-right:1px solid var(--line);padding:18px}.tab{padding:10px;border-radius:10px;cursor:pointer;margin:4px 0}.tab.active,.tab:hover{background:#1a1630}
+.main{padding:20px}.card{background:var(--card);border:1px solid var(--line);padding:14px;border-radius:12px;margin-bottom:12px}button,input,select,textarea{width:100%;padding:10px;border:1px solid var(--line);border-radius:10px;background:#0e0e17;color:#fff;margin:6px 0}
+button{background:linear-gradient(90deg,var(--a),var(--b));border:0;font-weight:700}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}table{width:100%;border-collapse:collapse}th,td{padding:8px;border-bottom:1px solid var(--line)}.hidden{display:none}
+</style></head><body>
+<div class="card" id="auth"><h3>Brand Manager Login</h3><input id="email" placeholder="Email"><input id="password" type="password" placeholder="Password"><button onclick="login()">Login</button></div>
+<div id="app" class="app hidden"><aside class="side"><h3>Brand Portal</h3><div class="tab active" onclick="switchTab('overview',this)">Overview</div><div class="tab" onclick="switchTab('projects',this)">Projects</div><div class="tab" onclick="switchTab('influencers',this)">Influencers</div><div class="tab" onclick="switchTab('crms',this)">CRMs</div><div class="tab" onclick="switchTab('activity',this)">Activity</div></aside>
+<main class="main">
+<section id="overview"></section>
+<section id="projects" class="hidden"></section>
+<section id="influencers" class="hidden"></section>
+<section id="crms" class="hidden"></section>
+<section id="activity" class="hidden"></section>
+</main></div>
+<script>
+const SUPABASE_URL='https://YOUR_PROJECT.supabase.co',SUPABASE_ANON_KEY='YOUR_ANON_KEY';const supabase=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);let manager;
+const qs=(q)=>document.querySelector(q);
+function switchTab(id,el){document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));el.classList.add('active');['overview','projects','influencers','crms','activity'].forEach(s=>qs('#'+s).classList.toggle('hidden',s!==id));}
+async function login(){const {data,error}=await supabase.auth.signInWithPassword({email:email.value,password:password.value});if(error){alert(error.message);return;}manager=data.user;auth.classList.add('hidden');app.classList.remove('hidden');renderAll();}
+async function updateApplication(id,status){await supabase.from('influencer_projects').update({status,reviewed_at:new Date().toISOString()}).eq('id',id);await supabase.from('audit_logs').insert({actor_id:manager.id,actor_email:manager.email,action:`application_${status}`,entity_type:'influencer_projects',entity_id:id});renderAll();}
+async function createProject(){const f=new FormData(document.getElementById('projectForm'));const payload=Object.fromEntries(f.entries());payload.budget=Number(payload.budget||0);payload.crm_commission_pct=Number(payload.crm_commission_pct||15);payload.influencer_rate_per_post=Number(payload.influencer_rate_per_post||0);payload.platform_cut_pct=10;await supabase.from('projects').insert(payload);renderAll();}
+async function renderAll(){
+  const [{data:projects},{data:apps},{data:crms},{data:logs}] = await Promise.all([
+    supabase.from('projects').select('*').order('created_at',{ascending:false}),
+    supabase.from('influencer_projects').select('id,status,applied_at,projects(name),influencers(ig_username)').order('applied_at',{ascending:false}).limit(50),
+    supabase.from('crm_projects').select('crm_id,project_id,profiles!crm_projects_crm_id_fkey(full_name),projects(name)'),
+    supabase.from('audit_logs').select('*').order('created_at',{ascending:false}).limit(100)
+  ]);
+  const pending=(apps||[]).filter(a=>a.status==='pending').length;
+  overview.innerHTML=`<div class='grid'><div class='card'><h4>Projects</h4><h2>${projects?.length||0}</h2></div><div class='card'><h4>Applications</h4><h2>${apps?.length||0}</h2></div><div class='card'><h4>Pending review</h4><h2>${pending}</h2></div></div>
+  <div class='card'><h3>Recent applications</h3><table><tr><th>IG</th><th>Project</th><th>Status</th><th>Action</th></tr>${(apps||[]).slice(0,10).map(a=>`<tr><td>${a.influencers?.ig_username||'-'}</td><td>${a.projects?.name||'-'}</td><td>${a.status}</td><td><button onclick="updateApplication('${a.id}','approved')">Approve</button><button onclick="updateApplication('${a.id}','rejected')">Reject</button></td></tr>`).join('')}</table></div>`;
+  projectsSection(projects||[]); influencersSection(apps||[]); crmsSection(crms||[]); activitySection(logs||[]);
+}
+function projectsSection(rows){projects.innerHTML=`<div class='card'><h3>Create project</h3><form id='projectForm' onsubmit='event.preventDefault();createProject()'><input name='name' placeholder='Name' required><input name='brand' placeholder='Brand' required><input name='budget' placeholder='Budget'><input type='date' name='deadline'><textarea name='description' placeholder='Description'></textarea><input name='crm_commission_pct' placeholder='CRM commission %'><input name='influencer_rate_per_post' placeholder='Influencer rate/post'><input name='logo_url' placeholder='Logo URL'><select name='status'><option>active</option><option>paused</option><option>completed</option></select><button>Create</button></form></div>
+<div class='grid'>${rows.map(p=>`<div class='card'><h4>${p.name}</h4><p>${p.brand}</p><p>Budget ₹${p.budget}</p><p>Status: ${p.status}</p></div>`).join('')}</div>`;}
+function influencersSection(rows){influencers.innerHTML=`<div class='card'><h3>Influencers</h3><input placeholder='Search IG username' oninput='filterInfluencers(this.value)'><div id='infTable'></div></div>`;window._apps=rows;filterInfluencers('');}
+function filterInfluencers(term){const rows=(window._apps||[]).filter(r=>(r.influencers?.ig_username||'').toLowerCase().includes(term.toLowerCase()));infTable.innerHTML=`<table><tr><th>Username</th><th>Project</th><th>Status</th><th>Actions</th></tr>${rows.map(a=>`<tr><td>${a.influencers?.ig_username||'-'}</td><td>${a.projects?.name||'-'}</td><td>${a.status}</td><td><button onclick="updateApplication('${a.id}','approved')">Approve</button><button onclick="updateApplication('${a.id}','rejected')">Reject</button></td></tr>`).join('')}</table>`;}
+function crmsSection(rows){const grouped={};rows.forEach(r=>{const k=r.profiles?.full_name||'CRM';(grouped[k]??=[]).push(r.projects?.name)});crms.innerHTML=`<div class='grid'>${Object.entries(grouped).map(([crm,ps])=>`<div class='card'><h4>${crm}</h4><p>Projects: ${ps.length}</p><p>${ps.join(', ')}</p></div>`).join('')}</div>`;}
+function activitySection(rows){activity.innerHTML=`<div class='card'><h3>Activity log</h3><table><tr><th>When</th><th>Actor</th><th>Action</th><th>Entity</th></tr>${rows.map(l=>`<tr><td>${new Date(l.created_at).toLocaleString()}</td><td>${l.actor_email||'-'}</td><td>${l.action}</td><td>${l.entity_type}</td></tr>`).join('')}</table></div>`;}
+</script></body></html>

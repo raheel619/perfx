@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PerfX CRM Portal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    :root { --bg:#07070a; --card:#11111a; --accent:#7c3aed; --accent2:#a855f7; --text:#f5f5ff; --muted:#9ca3af; }
+    * { box-sizing:border-box; font-family:'Plus Jakarta Sans', sans-serif; }
+    body { margin:0; background:var(--bg); color:var(--text); }
+    .wrap { max-width:1200px; margin:0 auto; padding:24px; }
+    .card { background:linear-gradient(160deg,#0f0f17,#16162a); border:1px solid #27273a; border-radius:14px; padding:16px; margin-bottom:16px; }
+    input,select,button { width:100%; padding:12px; border-radius:10px; border:1px solid #2b2b40; background:#0c0c14; color:#fff; margin:6px 0; }
+    button { background:linear-gradient(90deg,var(--accent),var(--accent2)); border:0; font-weight:700; cursor:pointer; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }
+    .muted { color:var(--muted); }
+    .status { padding:4px 8px; border-radius:999px; font-size:12px; }
+    .pending { background:#3f2a07; color:#fbbf24; } .approved { background:#0e3321; color:#4ade80; } .rejected { background:#3a0f14; color:#fb7185; }
+    .hidden { display:none; }
+    table { width:100%; border-collapse:collapse; }
+    th,td { border-bottom:1px solid #27273a; padding:8px; text-align:left; font-size:14px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>PerfX CRM Portal</h1>
+    <div id="authCard" class="card">
+      <h3>Signup / Login</h3>
+      <input id="email" placeholder="Email" />
+      <input id="password" type="password" placeholder="Password" />
+      <div class="grid">
+        <button onclick="signup()">Sign up</button>
+        <button onclick="login()">Login</button>
+      </div>
+      <p id="authMsg" class="muted"></p>
+    </div>
+
+    <div id="profileCard" class="card hidden">
+      <h3>Complete CRM Profile</h3>
+      <input id="fullName" placeholder="Full name" />
+      <input id="city" placeholder="City" />
+      <input id="phone" placeholder="Phone" />
+      <input id="niche" placeholder="Niche" />
+      <button onclick="saveProfile()">Save profile</button>
+    </div>
+
+    <div id="projectJoinCard" class="card hidden">
+      <h3>Select Active Projects</h3>
+      <div id="projectChecklist"></div>
+      <button onclick="joinSelectedProjects()">Join selected projects</button>
+    </div>
+
+    <div id="dashboard" class="hidden">
+      <div class="grid" id="stats"></div>
+      <div id="projectCards"></div>
+    </div>
+  </div>
+
+<script>
+const SUPABASE_URL = 'https://YOUR_PROJECT.supabase.co';
+const SUPABASE_ANON_KEY = 'YOUR_ANON_KEY';
+const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+let currentUser;
+
+const referralCode = () => `PX-${Math.random().toString(36).slice(2,4).toUpperCase()}-${Math.random().toString(36).slice(2,8).toUpperCase()}`;
+
+async function signup() {
+  const email = document.getElementById('email').value.trim();
+  const password = document.getElementById('password').value;
+  const { data, error } = await supabase.auth.signUp({ email, password });
+  document.getElementById('authMsg').textContent = error ? error.message : 'Signup success. Verify email, then login.';
+  if (data.user) await bootstrap();
+}
+
+async function login() {
+  const email = document.getElementById('email').value.trim();
+  const password = document.getElementById('password').value;
+  const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  document.getElementById('authMsg').textContent = error ? error.message : 'Logged in';
+  if (data.user) await bootstrap();
+}
+
+async function saveProfile() {
+  await supabase.from('profiles').upsert({
+    id: currentUser.id,
+    email: currentUser.email,
+    role: 'crm',
+    full_name: fullName.value,
+    city: city.value,
+    phone: phone.value,
+    onboarded: true,
+  });
+  profileCard.classList.add('hidden');
+  projectJoinCard.classList.remove('hidden');
+  loadActiveProjects();
+}
+
+async function loadActiveProjects() {
+  const { data } = await supabase.from('projects').select('id,name,brand,status').eq('status','active');
+  projectChecklist.innerHTML = (data || []).map(p => `<label><input type="checkbox" value="${p.id}"/> ${p.name} • ${p.brand}</label>`).join('<br/>');
+}
+
+async function joinSelectedProjects() {
+  const checked = [...projectChecklist.querySelectorAll('input:checked')].map(x => x.value);
+  for (const projectId of checked) {
+    await supabase.from('crm_projects').upsert({
+      crm_id: currentUser.id,
+      project_id: projectId,
+      referral_code: referralCode(),
+    }, { onConflict: 'crm_id,project_id' });
+  }
+  projectJoinCard.classList.add('hidden');
+  dashboard.classList.remove('hidden');
+  renderDashboard();
+}
+
+async function renderDashboard() {
+  const { data: assignments } = await supabase.from('crm_projects').select('project_id,referral_code,projects(name,brand)');
+  const projectIds = (assignments || []).map(a => a.project_id);
+  const { data: links } = await supabase.from('influencer_projects').select('project_id,status,influencers(ig_username)').in('project_id', projectIds.length ? projectIds : ['00000000-0000-0000-0000-000000000000']).eq('crm_id', currentUser.id);
+
+  const statsData = {
+    Projects: projectIds.length,
+    Influencers: (links||[]).length,
+    Pending: (links||[]).filter(i => i.status==='pending').length,
+    Approved: (links||[]).filter(i => i.status==='approved').length,
+  };
+  stats.innerHTML = Object.entries(statsData).map(([k,v]) => `<div class="card"><h4>${k}</h4><h2>${v}</h2></div>`).join('');
+
+  projectCards.innerHTML = (assignments || []).map(a => {
+    const rows = (links || []).filter(l => l.project_id === a.project_id);
+    const url = `https://influencer.perfx.app?ref=${a.referral_code}`;
+    return `<div class="card"><h3>${a.projects.name} <span class="muted">${a.projects.brand}</span></h3>
+      <p><b>Referral</b>: <code>${url}</code> <button onclick="navigator.clipboard.writeText('${url}')">Copy</button></p>
+      <table><tr><th>Influencer</th><th>Status</th></tr>
+      ${rows.map(r => `<tr><td>${r.influencers?.ig_username || '-'}</td><td><span class="status ${r.status}">${r.status}</span></td></tr>`).join('') || '<tr><td colspan="2">No influencers yet</td></tr>'}
+      </table></div>`;
+  }).join('');
+}
+
+async function bootstrap() {
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return;
+  currentUser = user;
+  authCard.classList.add('hidden');
+  const { data: p } = await supabase.from('profiles').select('*').eq('id', user.id).maybeSingle();
+  if (!p?.onboarded) {
+    profileCard.classList.remove('hidden');
+    return;
+  }
+  dashboard.classList.remove('hidden');
+  renderDashboard();
+}
+
+bootstrap();
+</script>
+</body>
+</html>
