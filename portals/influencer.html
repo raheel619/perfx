@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>PerfX Influencer Portal</title>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+:root{--bg:#07070a;--card:#121220;--a:#7c3aed;--b:#a855f7;--t:#fff;--m:#9ca3af}*{box-sizing:border-box;font-family:'Plus Jakarta Sans',sans-serif}
+body{margin:0;background:var(--bg);color:var(--t)}.w{max-width:1050px;margin:auto;padding:24px}.card{background:#11111b;border:1px solid #26263b;border-radius:14px;padding:16px;margin:12px 0}
+button,input,select{width:100%;padding:12px;border-radius:10px;border:1px solid #2c2c44;background:#0d0d15;color:#fff;margin:6px 0}
+button{background:linear-gradient(90deg,var(--a),var(--b));border:0;font-weight:700}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px}
+.hidden{display:none}.pill{padding:4px 10px;border-radius:999px;background:#2e1065}
+</style></head>
+<body><div class="w">
+<h1>Influencer Onboarding</h1>
+<div id="landing" class="card"></div>
+<div id="oauth" class="card"><button onclick="continueWithInstagram()">Continue with Instagram</button></div>
+<div id="profile" class="card hidden">
+<h3>Complete your profile</h3>
+<input id="name" placeholder="Full name"><input id="email" placeholder="Email"><input id="phone" placeholder="Phone"><input id="city" placeholder="City">
+<select id="niche"><option>Fashion</option><option>Tech</option><option>Lifestyle</option><option>Travel</option><option>Fitness</option></select>
+<input id="bank" placeholder="Bank name"><input id="acct" placeholder="Account number"><input id="ifsc" placeholder="IFSC"><input id="pan" placeholder="PAN">
+<button onclick="saveInfluencerProfile()">Submit</button>
+</div>
+<div id="dash" class="hidden">
+<div class="grid" id="metrics"></div>
+<div class="card"><h3>Campaign Assignments</h3><div id="assignments"></div></div>
+<div class="card"><h3>Earnings</h3><p id="earnings"></p></div>
+</div>
+</div>
+<script>
+const SUPABASE_URL='https://YOUR_PROJECT.supabase.co'; const SUPABASE_ANON_KEY='YOUR_ANON_KEY';
+const RAILWAY_BACKEND='https://YOUR-RAILWAY-SERVICE.up.railway.app';
+const IG_APP_ID='YOUR_IG_APP_ID';
+const supabase=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
+const ref=new URLSearchParams(location.search).get('ref');
+let crmProject, influencer;
+
+async function initReferral(){
+  if(!ref){landing.innerHTML='<h3>Invalid access</h3><p>Use a CRM referral link.</p>'; oauth.classList.add('hidden'); return;}
+  const {data}=await supabase.from('crm_projects').select('project_id,crm_id,referral_code,projects(name,brand),profiles!crm_projects_crm_id_fkey(full_name)').eq('referral_code',ref).maybeSingle();
+  if(!data){landing.innerHTML='<h3>Referral not found</h3>'; oauth.classList.add('hidden'); return;}
+  crmProject=data;
+  landing.innerHTML=`<h3>${data.projects.name}</h3><p>Brand: <b>${data.projects.brand}</b></p><p>Referred by: <b>${data.profiles?.full_name||'CRM Partner'}</b></p>`;
+}
+
+function continueWithInstagram(){
+  const redirect=encodeURIComponent(location.origin+location.pathname+`?ref=${ref}`);
+  const scopes='instagram_business_basic,instagram_business_manage_messages,instagram_business_manage_comments,instagram_business_content_publish,instagram_business_manage_insights';
+  location.href=`https://api.instagram.com/oauth/authorize?client_id=${IG_APP_ID}&redirect_uri=${redirect}&scope=${scopes}&response_type=code`;
+}
+
+async function exchangeCode(){
+  const code=new URLSearchParams(location.search).get('code'); if(!code||!crmProject) return;
+  const redirect_uri=location.origin+location.pathname+`?ref=${ref}`;
+  const resp=await fetch(`${RAILWAY_BACKEND}/exchange-token`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,redirect_uri})}).then(r=>r.json());
+  const ig_user_id=String(resp.user_id||resp.id||''); const ig_token=resp.access_token;
+  if(!ig_user_id){return;}
+  const {data:existing}=await supabase.from('influencers').select('*').eq('ig_user_id',ig_user_id).maybeSingle();
+  if(existing){
+    influencer=existing;
+    await attachProject(existing.id);
+    await renderDash();
+  } else {
+    influencer={ig_user_id,ig_token};
+    profile.classList.remove('hidden');
+  }
+}
+
+async function saveInfluencerProfile(){
+  const payload={...influencer,ig_username:`ig_${influencer.ig_user_id}`,full_name:name.value,email:email.value,phone:phone.value,city:city.value,niche:niche.value,bank_name:bank.value,account_number:acct.value,ifsc_code:ifsc.value,pan_number:pan.value,onboarded:true};
+  const {data}=await supabase.from('influencers').insert(payload).select().single();
+  influencer=data; profile.classList.add('hidden'); await attachProject(data.id); await renderDash();
+}
+
+async function attachProject(influencerId){
+  const existing=await supabase.from('influencer_projects').select('id').eq('influencer_id',influencerId).eq('project_id',crmProject.project_id).maybeSingle();
+  if(!existing.data){
+    await supabase.from('influencer_projects').insert({influencer_id:influencerId,project_id:crmProject.project_id,crm_id:crmProject.crm_id,referral_code:crmProject.referral_code,status:'pending'});
+  }
+}
+
+async function renderDash(){
+  oauth.classList.add('hidden'); dash.classList.remove('hidden');
+  const {data:m}=await supabase.from('ig_metrics').select('*').eq('influencer_id',influencer.id).order('fetched_at',{ascending:false}).limit(1).maybeSingle();
+  const met={Followers:m?.followers||0,Following:m?.following||0,Posts:m?.media_count||0,'Engagement %':m?.engagement_rate||0,'Avg Likes':m?.avg_likes||0,'Avg Comments':m?.avg_comments||0};
+  metrics.innerHTML=Object.entries(met).map(([k,v])=>`<div class='card'><small>${k}</small><h2>${v}</h2></div>`).join('');
+  const {data:ap}=await supabase.from('influencer_projects').select('status,projects(name,brand)').eq('influencer_id',influencer.id);
+  assignments.innerHTML=(ap||[]).map(a=>`<p>${a.projects.name} <span class='pill'>${a.status}</span></p>`).join('')||'<p>No campaign assignments.</p>';
+  const {data:pay}=await supabase.from('payouts').select('status,influencer_amount').eq('influencer_id',influencer.id);
+  const paid=(pay||[]).filter(p=>p.status==='paid').reduce((s,p)=>s+Number(p.influencer_amount),0);
+  const tentative=(pay||[]).filter(p=>p.status!=='paid').reduce((s,p)=>s+Number(p.influencer_amount),0);
+  earnings.textContent=`Paid: ₹${paid.toFixed(2)} | Tentative: ₹${tentative.toFixed(2)}`;
+}
+
+initReferral().then(exchangeCode);
+</script>
+</body></html>
